@@ -1,0 +1,11 @@
+torch
+numpy
+scipy
+scikit-image
+PyYAML
+tqdm
+cholespy
+pytest
+
+# For scalable PoissonNet mesh operators, install manually after PyTorch:
+# pip install --no-build-isolation git+https://github.com/ArmanMaesumi/torch_mesh_ops
