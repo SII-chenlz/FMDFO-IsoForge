@@ -3,7 +3,7 @@
 Minimal V1 baseline for electron-density-to-energy regression:
 
 ```text
-electron density -> one isosurface mesh -> PoissonNet encoder -> global pooling -> scalar regression
+electron density -> one isosurface mesh -> PoissonNet encoder -> atom-centered pooling -> scalar regression
 ```
 
 This repo is intentionally small. It keeps only the EDBench preprocessing path, single-isosurface mesh extraction, a PoissonNet-style mesh encoder, and one scalar regression training loop.
@@ -14,6 +14,7 @@ This repo is intentionally small. It keeps only the EDBench preprocessing path, 
 - One scalar target only.
 - Default target is ED5-EC `Total` energy, i.e. target index `5` in `ed_energy_5w.csv`.
 - Vertex features are `[x, y, z, nx, ny, nz, tau]`.
+- Atom centers and atom types are read from EDBench and used for soft atom-centered pooling.
 - If marching cubes returns multiple connected components, V1 keeps the largest component and logs the event.
 - Training defaults to `batch_size=1` because meshes have variable sizes and Poisson solves are per mesh.
 
@@ -61,6 +62,8 @@ verts   (V, 3)
 faces   (F, 3)
 normals (V, 3)
 x       (V, 7)
+atom_coords (N_atoms, 3)
+atom_types  (N_atoms,)
 target  scalar
 tau     scalar
 ```

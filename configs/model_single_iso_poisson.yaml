@@ -11,3 +11,7 @@ cmlp_nlayers: 1
 
 readout_hidden_dim: 128
 embedding_dim: 128
+
+atom_pool_alpha: 4.0
+use_atom_type_embedding: true
+max_atomic_number: 100

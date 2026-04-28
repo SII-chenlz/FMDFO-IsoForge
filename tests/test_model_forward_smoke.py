@@ -19,10 +19,14 @@ def test_model_forward_smoke_dense_backend():
     normals = torch.nn.functional.normalize(verts, dim=-1)
     tau = torch.full((verts.shape[0], 1), 0.05)
     x = torch.cat([verts, normals, tau], dim=-1)
+    atom_coords = torch.tensor([[0.0, 0.0, -0.4], [0.0, 0.0, 0.6]], dtype=torch.float32)
+    atom_types = torch.tensor([8, 1], dtype=torch.long)
     batch = {
         "x": x.unsqueeze(0),
         "verts": verts.unsqueeze(0),
         "faces": faces.unsqueeze(0),
+        "atom_coords": atom_coords.unsqueeze(0),
+        "atom_types": atom_types.unsqueeze(0),
     }
     model = SingleIsoPoissonRegressor(
         input_dim=7,
@@ -34,4 +38,5 @@ def test_model_forward_smoke_dense_backend():
     )
     out = model(batch)
     assert out["pred"].shape == (1,)
+    assert out["atom_embeddings"].shape == (1, 2, 16)
     assert torch.isfinite(out["pred"]).all()

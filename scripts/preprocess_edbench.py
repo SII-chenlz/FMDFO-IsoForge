@@ -86,7 +86,10 @@ def main() -> None:
         out_path = mesh_dir / f"{mol_id}.npz"
         try:
             entry = raw[raw_key_by_id[mol_id]]
+            mol = entry["mol"]
             ed = entry["electronic_density"]
+            atom_coords = mol["coords"].astype(np.float32)
+            atom_types = mol["x"].astype(np.int64)
             surface = extract_single_isosurface(
                 ed["coords"],
                 ed["density"],
@@ -101,6 +104,8 @@ def main() -> None:
                 faces=surface.faces,
                 normals=surface.normals,
                 x=x,
+                atom_coords=atom_coords,
+                atom_types=atom_types,
                 target=np.asarray(targets[mol_id], dtype=np.float32),
                 tau=np.asarray(tau, dtype=np.float32),
             )
@@ -118,6 +123,7 @@ def main() -> None:
                     "tau": tau,
                     "num_vertices": int(len(surface.verts)),
                     "num_faces": int(len(surface.faces)),
+                    "num_atoms": int(len(atom_types)),
                     "num_components": int(surface.num_components),
                     "kept_largest_component": bool(surface.kept_largest_component),
                 }

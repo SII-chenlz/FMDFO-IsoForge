@@ -36,6 +36,8 @@ class SingleIsoMeshDataset(Dataset):
             "verts": torch.from_numpy(data["verts"].astype(np.float32)),
             "faces": torch.from_numpy(data["faces"].astype(np.int64)),
             "normals": torch.from_numpy(data["normals"].astype(np.float32)),
+            "atom_coords": torch.from_numpy(data["atom_coords"].astype(np.float32)),
+            "atom_types": torch.from_numpy(data["atom_types"].astype(np.int64)),
             "target": torch.tensor(target, dtype=torch.float32),
             "target_norm": torch.tensor(target_norm, dtype=torch.float32),
         }
@@ -51,6 +53,8 @@ def single_mesh_collate(samples: list[dict[str, Any]]) -> dict[str, Any]:
         "verts": sample["verts"].unsqueeze(0),
         "faces": sample["faces"].unsqueeze(0),
         "normals": sample["normals"].unsqueeze(0),
+        "atom_coords": sample["atom_coords"].unsqueeze(0),
+        "atom_types": sample["atom_types"].unsqueeze(0),
         "target": sample["target"].view(1),
         "target_norm": sample["target_norm"].view(1),
     }

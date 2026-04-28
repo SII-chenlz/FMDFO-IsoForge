@@ -12,7 +12,7 @@ EDBench 电子密度
 → 提取 rho = tau 的单层等值面 mesh
 → 每个顶点放 [xyz, normal, tau]
 → PoissonNet 在三角网格上编码
-→ 对整张 mesh 做全局池化
+→ 按原子中心做 soft pooling
 → MLP 输出一个标量能量
 ```
 
@@ -22,7 +22,7 @@ EDBench 电子密度
 electron density
 → single isosurface
 → PoissonNet encoder
-→ mesh embedding
+→ atom-centered molecular embedding
 → scalar regression
 ```
 
@@ -72,6 +72,8 @@ verts    (V, 3)  float32
 faces    (F, 3)  int64
 normals  (V, 3)  float32
 x        (V, 7)  float32
+atom_coords (N_atoms, 3) float32
+atom_types  (N_atoms,)  int64
 target   scalar  float32
 tau      scalar  float32
 ```
@@ -106,7 +108,25 @@ V1 的处理很简单：
 → molecule embedding
 ```
 
-## 5. PoissonNet 需要的张量
+## 5. 原子中心从哪里来
+
+原子中心不需要从等值面或密度坐标里反推。EDBench pkl 里已经有：
+
+```python
+entry["mol"]["coords"]  # (N_atoms, 3)
+entry["mol"]["x"]       # (N_atoms,)
+```
+
+当前预处理会把它们写进每个 mesh cache：
+
+```text
+atom_coords
+atom_types
+```
+
+这样水分子就天然有三个中心：一个 O 和两个 H。
+
+## 6. PoissonNet 需要的张量
 
 模型 forward 里实际使用：
 
@@ -115,6 +135,8 @@ batch = {
     "x":     (1, V, 7),
     "verts": (1, V, 3),
     "faces": (1, F, 3),
+    "atom_coords": (1, A, 3),
+    "atom_types":  (1, A),
 }
 ```
 
@@ -131,7 +153,7 @@ solvers      list
 
 - `G`：把顶点上的标量函数变成每个三角面上的切向梯度。
 - `M`：每个三角面的面积权重，按照 x/y 梯度分量交错重复。
-- `vertex_mass`：顶点面积权重，用于全局池化和归一化。
+- `vertex_mass`：顶点面积权重，用于 PoissonNet 归一化和原子中心加权池化。
 - `solvers`：Poisson 方程里 cotangent Laplacian 的求解器。
 
 Poisson block 内部做：
@@ -145,17 +167,42 @@ x
 → MLP([x, u])                 # 更新顶点特征
 ```
 
-最后：
+PoissonNet 编码完整曲面，不提前切 mesh。最后用原子中心做 soft assignment：
+
+\[
+w_{iA}=
+\frac{\exp(-\alpha \|v_i-R_A\|)}
+{\sum_B \exp(-\alpha \|v_i-R_B\|)}
+\]
+
+每个原子的 surface embedding 是：
+
+\[
+h_A =
+\frac{\sum_i w_{iA} m_i h_i}
+{\sum_i w_{iA} m_i}
+\]
+
+其中：
+
+- \(v_i\)：等值面顶点坐标
+- \(R_A\)：第 \(A\) 个原子中心
+- \(m_i\)：顶点面积权重
+- \(h_i\)：PoissonNet 输出的顶点 hidden feature
+
+之后加原子类型 embedding，并对原子求和：
 
 ```text
 vertex features
-→ area-weighted global mean pooling
-→ mesh embedding
+→ atom-centered soft pooling
+→ atom embeddings + atom type embeddings
+→ sum over atoms
+→ molecule embedding
 → MLP
 → scalar prediction
 ```
 
-## 6. 文件作用说明
+## 7. 文件作用说明
 
 ### 根目录
 
@@ -309,6 +356,8 @@ x
 verts
 faces
 normals
+atom_coords
+atom_types
 target
 target_norm
 ```
@@ -379,7 +428,7 @@ vertex_features
 embedding
 ```
 
-其中 `embedding` 是 area-weighted global mean pooling 得到的 mesh-level embedding。
+其中 `embedding` 仍保留一个整面 area-weighted mean 的 surface summary，最终回归默认使用 `single_iso_regressor.py` 里的 atom-centered molecular embedding。
 
 ```text
 src/models/single_iso_regressor.py
@@ -389,11 +438,14 @@ src/models/single_iso_regressor.py
 
 ```text
 PoissonMeshEncoder
+→ soft atom-centered pooling
+→ atom type embedding
+→ sum over atoms
 → MLP regression head
 → scalar prediction
 ```
 
-它负责在 forward 里根据 `verts/faces` 构造 mesh operators。
+它负责在 forward 里根据 `verts/faces` 构造 mesh operators，并根据 `atom_coords/atom_types` 构造分子级 embedding。
 
 ### src/train/
 
@@ -457,7 +509,7 @@ tests/test_model_forward_smoke.py
 
 用小四面体 mesh 检查模型 forward 是否能输出一个标量。
 
-## 7. 和旧 ED2E 的关系
+## 8. 和旧 ED2E 的关系
 
 旧 ED2E 的 Stage1 是：
 
@@ -477,7 +529,7 @@ scripts/preprocess_edbench.py
 
 所以 FM-DFO 没有照搬 `preprocess_stage1.py`，而是保留了它真正有用的底层等值面逻辑，然后删掉多层和 FCLC 历史包袱。
 
-## 8. 当前局限
+## 9. 当前局限
 
 1. 单层等值面不能完整表示三维电子密度。
 2. 只保留最大连通分量会丢失小组件信息。
@@ -486,7 +538,7 @@ scripts/preprocess_edbench.py
 5. dense mesh operator fallback 不能用于大规模训练。
 6. 当前没有 atom graph、volume branch、多目标、多层融合。
 
-## 9. 后续扩展方向
+## 10. 后续扩展方向
 
 建议按这个顺序扩展：
 
