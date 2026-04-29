@@ -31,6 +31,7 @@ model:
   aggregation_dim: 128
   readout_hidden_dim: 128
   weight_mode: electron_mass
+  atom_pool_sigma: 1.5
 
 train:
   run_dir: runs/multi_iso_dynamics

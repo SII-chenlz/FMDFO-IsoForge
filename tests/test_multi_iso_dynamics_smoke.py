@@ -60,6 +60,8 @@ def test_multi_iso_dynamics_regressor_forward_dense_backend():
     batch = {
         "mol_id": ["synthetic"],
         "layers": [_layer(0, tau=0.50, scale=0.9), _layer(1, tau=0.25, scale=1.1), _layer(2, tau=0.10, scale=1.3)],
+        "atom_coords": torch.tensor([[0.0, 0.0, 0.0], [1.2, 0.0, 0.0]], dtype=torch.float32),
+        "atom_types": torch.tensor([1, 6], dtype=torch.long),
         "target": torch.tensor([-1.0], dtype=torch.float32),
         "target_norm": torch.tensor([0.0], dtype=torch.float32),
     }
@@ -72,7 +74,13 @@ def test_multi_iso_dynamics_regressor_forward_dense_backend():
         aggregation_dim=12,
         readout_hidden_dim=16,
         mesh_ops_backend="dense",
-        config={"inner_prod_features": False, "cmlp_modulate": True, "cmlp_nlayers": 1, "weight_mode": "electron_mass"},
+        config={
+            "inner_prod_features": False,
+            "cmlp_modulate": True,
+            "cmlp_nlayers": 1,
+            "weight_mode": "electron_mass",
+            "atom_pool_sigma": 1.5,
+        },
     )
     out = model(batch)
     dyn_loss = dynamics_consistency_loss(out["dynamics_pred"], out["dynamics_target"])
@@ -80,6 +88,7 @@ def test_multi_iso_dynamics_regressor_forward_dense_backend():
     assert out["pred"].shape == (1,)
     assert out["embedding"].shape == (1, 24)
     assert out["h_layers"].shape == (3, 16)
+    assert out["h_atoms"].shape == (3, 2, 16)
     assert out["controls"].shape == (2, 4)
     assert out["dynamics_pred"].shape == (2, 16)
     assert out["dynamics_target"].shape == (2, 16)
