@@ -5,7 +5,7 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "fm-dfo"
 version = "0.1.0"
-description = "Single-isosurface PoissonNet baseline for electron-density-to-energy regression."
+description = "Multi-isosurface dynamics model for electron-density-to-energy regression."
 requires-python = ">=3.9"
 
 [tool.setuptools.packages.find]

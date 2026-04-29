@@ -1,22 +1,33 @@
 # FM-DFO
 
-Minimal V1 baseline for electron-density-to-energy regression:
+FM-DFO contains one main model: `multi_iso_dynamics`.
 
 ```text
-electron density -> one isosurface mesh -> PoissonNet encoder -> atom-centered pooling -> scalar regression
+electron density
+→ extract isosurface components for shell-mass quantile tau levels
+→ encode each surface component with the shared PoissonNet encoder
+→ pool components into layer states h_k
+→ build inter-layer controls c_k
+→ apply shared dynamics bases
+→ electron-mass/coarea-inspired weighted aggregation
+→ scalar regression
 ```
 
-This repo is intentionally small. It keeps only the EDBench preprocessing path, single-isosurface mesh extraction, a PoissonNet-style mesh encoder, and one scalar regression training loop.
+The implementation is staged internally: first build reliable per-surface geometry and features, then assemble the multi-layer dynamics model. There is no separate single-surface model entry point.
 
-## V1 Assumptions
+## Main Modules
 
-- One isosurface per molecule.
-- One scalar target only.
-- Default target is ED5-EC `Total` energy, i.e. target index `5` in `ed_energy_5w.csv`.
-- Vertex features are `[x, y, z, nx, ny, nz, tau]`.
-- Atom centers and atom types are read from EDBench and used for soft atom-centered pooling.
-- If marching cubes returns multiple connected components, V1 keeps the largest component and logs the event.
-- Training defaults to `batch_size=1` because meshes have variable sizes and Poisson solves are per mesh.
+```text
+src/data/isosurface.py              # low-level isosurface geometry/features
+src/data/multi_isosurface.py        # multi-tau extraction and component cache
+src/data/multi_iso_dataset.py       # nested multi-layer dataset
+src/models/poissonnet/              # reusable per-surface encoder
+src/models/multi_iso/               # final multi_iso_dynamics model
+scripts/preprocess_multi_iso.py     # main preprocessing entry point
+scripts/train_multi_iso.py
+scripts/eval_multi_iso.py
+configs/multi_iso_dynamics.yaml
+```
 
 ## Install
 
@@ -26,28 +37,28 @@ Install PyTorch first, then:
 pip install -r requirements.txt
 ```
 
-For real PoissonNet training, install `torch_mesh_ops` and `cholespy`. The code has a dense fallback for tiny CPU tests, but it is not meant for large meshes.
+For scalable mesh operators, install `torch_mesh_ops` and `cholespy`. The code keeps a dense fallback for smoke tests and small CPU checks.
 
 ## Preprocess
 
-Edit `configs/data.yaml`, then run:
+Edit `configs/multi_iso_dynamics.yaml`, then run:
 
 ```bash
-python scripts/preprocess_edbench.py --config configs/data.yaml
+python scripts/preprocess_multi_iso.py --config configs/multi_iso_dynamics.yaml
 ```
 
 Useful debug run:
 
 ```bash
-python scripts/preprocess_edbench.py \
-  --config configs/data.yaml \
-  --max-samples 100
+python scripts/preprocess_multi_iso.py \
+  --config configs/multi_iso_dynamics.yaml \
+  --max-samples 20
 ```
 
 Outputs:
 
 ```text
-data/processed_single_iso/
+data/processed_multi_iso_dynamics/
   manifest.jsonl
   split.json
   target_stats.json
@@ -55,48 +66,61 @@ data/processed_single_iso/
   meshes/<mol_id>.npz
 ```
 
-Each mesh cache stores:
+Each sample cache stores a nested multi-layer, multi-component mesh structure. The manifest records per-layer and per-component:
 
 ```text
-verts   (V, 3)
-faces   (F, 3)
-normals (V, 3)
-x       (V, 7)
-atom_coords (N_atoms, 3)
-atom_types  (N_atoms,)
-target  scalar
-tau     scalar
+tau
+surface_area
+enclosed_volume
+mean_abs_grad_rho
+num_components
+num_vertices
+num_faces
 ```
 
 ## Train
 
 ```bash
-python scripts/train_single_iso.py \
-  --train-config configs/train.yaml \
-  --model-config configs/model_single_iso_poisson.yaml
+python scripts/train_multi_iso.py --config configs/multi_iso_dynamics.yaml
 ```
 
-Outputs:
+Training writes:
 
 ```text
-runs/single_iso_poisson/
+runs/multi_iso_dynamics/
   best.pt
   last.pt
   metrics.json
 ```
 
+`best.pt` is selected by validation MAE. The default scheduler is `ReduceLROnPlateau` on validation MAE.
+
 ## Evaluate
 
 ```bash
-python scripts/eval_single_iso.py \
-  --processed-dir data/processed_single_iso \
-  --checkpoint runs/single_iso_poisson/best.pt \
-  --split test
+python scripts/eval_multi_iso.py --config configs/multi_iso_dynamics.yaml
 ```
 
-## Known Limitations
+## Implemented
 
-- Single isosurface is a baseline, not a complete representation of the density field.
-- Keeping only the largest connected component can discard meaningful density fragments.
-- The dense mesh-operator fallback is for smoke tests only.
-- No multitask learning, multi-isosurface fusion, atom graph branch, volume branch, DDP, or experiment framework is included in V1.
+- shell-mass quantile tau selection
+- multi-isosurface extraction
+- all connected components retained per layer
+- `MultiIsoDataset`
+- inter-layer feature construction `z_k`
+- `ControlEncoder`
+- `SharedDynamicsBases`
+- dynamics consistency loss
+- electron-mass/coarea-inspired aggregation
+- `MultiIsoDynamicsRegressor`
+- train/eval scripts with best checkpoint selected by validation MAE
+
+## Current Limitations
+
+- production-scale batching beyond `batch_size=1`
+
+## Tests
+
+```bash
+pytest -q
+```

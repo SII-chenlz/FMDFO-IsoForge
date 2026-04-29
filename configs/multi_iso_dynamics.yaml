@@ -1,0 +1,62 @@
+data:
+  pkl_path: data/ed_energy_5w/processed/mol_EDthresh0.05_data.pkl
+  csv_path: data/ed_energy_5w/raw/ed_energy_5w.csv
+  processed_dir: data/processed_multi_iso_dynamics
+  split_col: scaffold_split
+  target_index: 5
+  target_name: Total
+  max_samples: null
+
+preprocess:
+  tau_strategy: shell_mass_quantile
+  num_levels: 7
+  quantiles: [0.08, 0.20, 0.35, 0.50, 0.65, 0.80, 0.92]
+  feature_version: grad
+  smooth_sigma: 0.5
+  min_component_vertices: 10
+
+model:
+  input_dim: 8
+  hidden_dim: 128
+  num_blocks: 4
+  dropout: 0.0
+  drop_path: 0.0
+  mlp_norm: false
+  mass_norm: true
+  inner_prod_features: true
+  cmlp_modulate: true
+  cmlp_nlayers: 1
+  num_dynamics_bases: 8
+  control_hidden_dim: 64
+  aggregation_dim: 128
+  readout_hidden_dim: 128
+  weight_mode: electron_mass
+
+train:
+  run_dir: runs/multi_iso_dynamics
+  device: cuda
+  seed: 0
+  epochs: 100
+  batch_size: 1
+  num_workers: 0
+  lr: 0.0003
+  weight_decay: 0.0001
+  grad_clip: 1.0
+  loss: huber
+  huber_delta: 1.0
+  lambda_dyn: 0.1
+  lr_scheduler: plateau
+  plateau_mode: min
+  plateau_factor: 0.5
+  plateau_patience: 8
+  plateau_min_lr: 0.000001
+
+eval:
+  checkpoint: runs/multi_iso_dynamics/best.pt
+  split: test
+  device: cuda
+  out: null
+  lambda_dyn: 0.1
+
+runtime:
+  mesh_ops_backend: auto
