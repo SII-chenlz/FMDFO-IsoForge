@@ -129,6 +129,8 @@ def test_train_saves_best_by_val_mae_and_eval_loads_checkpoint(tmp_path):
                 "  loss: huber",
                 "  huber_delta: 1.0",
                 "  lambda_dyn: 0.01",
+                "  lambda_dyn_warmup_epochs: 1",
+                "  lambda_dyn_ramp_epochs: 1",
                 "  lr_scheduler: plateau",
                 "  plateau_factor: 0.5",
                 "  plateau_patience: 1",
@@ -144,32 +146,15 @@ def test_train_saves_best_by_val_mae_and_eval_loads_checkpoint(tmp_path):
         )
     )
 
-    subprocess.run(
-        [
-            sys.executable,
-            "scripts/train_multi_iso.py",
-            "--config",
-            str(cfg),
-        ],
-        check=True,
-    )
+    subprocess.run([sys.executable, "scripts/run_multi_iso.py", "train", "--config", str(cfg)], check=True)
     assert (run_dir / "best.pt").exists()
     assert (run_dir / "last.pt").exists()
     metrics = json.loads((run_dir / "metrics.json").read_text())
     assert "best_val_mae" in metrics
     assert len(metrics["history"]) == 1
     assert metrics["history"][0]["val_mae"] == metrics["best_val_mae"]
+    assert metrics["history"][0]["lambda_dyn"] == 0.0
 
-    subprocess.run(
-        [
-            sys.executable,
-            "scripts/eval_multi_iso.py",
-            "--config",
-            str(cfg),
-            "--out",
-            str(eval_out),
-        ],
-        check=True,
-    )
+    subprocess.run([sys.executable, "scripts/run_multi_iso.py", "eval", "--config", str(cfg), "--out", str(eval_out)], check=True)
     eval_metrics = json.loads(eval_out.read_text())
     assert {"mae", "rmse", "r2", "loss", "loss_reg", "loss_dyn"}.issubset(eval_metrics)

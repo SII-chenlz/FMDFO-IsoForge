@@ -13,10 +13,11 @@ EDBench electron density
 → 每个 component 构造顶点特征
 → 每个 component 共享 PoissonNet 编码
 → component pooling 得到每层状态 h_k
+→ 共享状态投影得到 s_k
 → 相邻层统计量构造 z_k
 → ControlEncoder 得到层间控制 c_k
-→ SharedDynamicsBases 预测 h_{k+1} - h_k
-→ electron-mass / coarea-inspired 权重聚合
+→ SharedDynamicsBases 预测 s_{k+1} - s_k
+→ component electron-mass / coarea-inspired 权重聚合
 → scalar regression
 ```
 
@@ -71,6 +72,8 @@ configs/multi_iso_dynamics.yaml
 - `control_hidden_dim`：控制编码器隐层维度
 - `aggregation_dim`：状态/control 聚合投影维度
 - `weight_mode`：聚合权重模式，当前默认 `electron_mass`
+- `use_projected_layer_latent`：是否使用 residual shared projector 得到 `s_k`
+- `use_component_layer_masses`：是否用 component electron mass 求和作为层聚合权重
 
 `train` 关键字段：
 
@@ -78,6 +81,8 @@ configs/multi_iso_dynamics.yaml
 - `epochs`
 - `lr`
 - `lambda_dyn`：动力学一致性损失权重
+- `lambda_dyn_warmup_epochs`：训练前期关闭 dynamics loss 的 epoch 数
+- `lambda_dyn_ramp_epochs`：从 0 线性升到 `lambda_dyn` 的 epoch 数
 - `lr_scheduler: plateau`
 - `plateau_factor`
 - `plateau_patience`
@@ -191,21 +196,21 @@ src/data/manifest.py
 ## 5. 预处理脚本
 
 ```text
-scripts/preprocess_multi_iso.py
+scripts/run_multi_iso.py
 ```
 
-当前主预处理入口。
+当前唯一命令入口，通过 subcommand 区分预处理、训练和评估。
 
 运行方式：
 
 ```bash
-python scripts/preprocess_multi_iso.py --config configs/multi_iso_dynamics.yaml
+python scripts/run_multi_iso.py preprocess --config configs/multi_iso_dynamics.yaml
 ```
 
 调试方式：
 
 ```bash
-python scripts/preprocess_multi_iso.py \
+python scripts/run_multi_iso.py preprocess \
   --config configs/multi_iso_dynamics.yaml \
   --max-samples 20
 ```
@@ -221,21 +226,18 @@ data/processed_multi_iso_dynamics/
   meshes/<mol_id>.npz
 ```
 
-```text
-scripts/train_multi_iso.py
-```
-
-当前主训练入口。
+训练运行方式：
 
 运行方式：
 
 ```bash
-python scripts/train_multi_iso.py --config configs/multi_iso_dynamics.yaml
+python scripts/run_multi_iso.py train --config configs/multi_iso_dynamics.yaml
 ```
 
 训练行为：
 
-- 总损失为 `L_reg + lambda_dyn * L_dyn`
+- 总损失为 `L_reg + lambda_dyn_eff * L_dyn`
+- `lambda_dyn_eff` 可先 warmup 为 0，再线性 ramp 到配置中的 `lambda_dyn`
 - 每轮在 validation split 上评估 MAE/RMSE/R2
 - 按验证集 MAE 最小保存 `best.pt`
 - 每轮保存 `last.pt`
@@ -251,16 +253,12 @@ runs/multi_iso_dynamics/
   metrics.json
 ```
 
-```text
-scripts/eval_multi_iso.py
-```
-
-当前主评估入口。
+评估运行方式：
 
 运行方式：
 
 ```bash
-python scripts/eval_multi_iso.py --config configs/multi_iso_dynamics.yaml
+python scripts/run_multi_iso.py eval --config configs/multi_iso_dynamics.yaml
 ```
 
 ## 6. PoissonNet 模块
@@ -300,17 +298,35 @@ surface gradient
 
 ## 7. multi_iso_dynamics 模型模块
 
-```text
-src/models/multi_iso/component_pooling.py
-```
-
-将同一层中的多个 component embedding 聚合为 layer embedding。当前使用 component surface area 做权重。
+核心实现已经收敛到一个模型文件：
 
 ```text
-src/models/multi_iso/interlayer.py
+src/models/multi_iso_dynamics.py
 ```
 
-构造相邻层之间的几何统计量 `z_k`，当前包含 12 维：
+其中包含 component-level coarea pooling、component attention pooling、层间控制、共享动力学基底和最终聚合。
+
+component 内部池化：
+
+```text
+alpha_{k,j,v} = vertex_area_{k,j,v} / (abs_grad_rho_{k,j,v} + eps)
+h_{k,j} = sum_v normalize(alpha_{k,j,v}) * phi_{k,j,v}
+center_{k,j} = sum_v normalize(alpha_{k,j,v}) * r_{k,j,v}
+coarea_mass_{k,j} = sum_v alpha_{k,j,v}
+electron_mass_{k,j} = tau_k * DeltaTau_k * coarea_mass_{k,j}
+```
+
+同一 tau 层内的变长 component tokens 通过 learnable-query attention pooling 得到固定维度 layer token `h_k`。
+
+随后模型使用共享 residual projector 把原始层表示投到共享状态空间：
+
+```text
+s_k = h_k + P_shared(h_k)
+```
+
+后续层间动力学、状态聚合和最终回归默认使用 `s_k`，`h_k` 保留在 debug 输出中用于检查。
+
+同文件中的 `build_interlayer_features` 构造相邻层之间的几何统计量 `z_k`，当前包含 12 维：
 
 ```text
 tau_k, tau_{k+1}, delta_tau
@@ -327,10 +343,6 @@ ControlEncoder
 
 它将 `z_k` 编码成低维控制向量 `c_k`。
 
-```text
-src/models/multi_iso/dynamics.py
-```
-
 实现共享动力学基底：
 
 ```text
@@ -340,16 +352,18 @@ SharedDynamicsBases
 数学形式：
 
 ```text
-h_{k+1} - h_k ≈ sum_r c_{k,r} * B_r h_k
+s_{k+1} - s_k ≈ sum_r c_{k,r} * B_r s_k
 ```
+
+实现 electron-mass / coarea-inspired 聚合。状态项默认优先使用 component 内部累计得到的 layer electron mass：
 
 ```text
-src/models/multi_iso/aggregation.py
+layer_mass_k = sum_j electron_mass_{k,j}
 ```
 
-实现 electron-mass / coarea-inspired 聚合。
+如果未启用 `use_component_layer_masses`，则回退到 layer 级近似。
 
-状态项默认未归一化权重：
+状态项回退近似的未归一化权重：
 
 ```text
 m_k = tau_k * A_k * DeltaTau_k / mean_abs_grad_rho_k
@@ -367,10 +381,6 @@ m_k = tau_mid * A_mid * DeltaTau_k / grad_mid
 m_k = A * DeltaTau / |grad rho|
 ```
 
-```text
-src/models/multi_iso/regressor.py
-```
-
 最终模型：
 
 ```text
@@ -383,19 +393,22 @@ forward 流程：
 for each layer:
   for each component:
     encode component with shared PoissonMeshEncoder
-  area-weighted component pooling -> h_k
+    coarea-weighted surface pooling -> component token
+  component attention pooling -> h_k
 
+h_k + shared_layer_projector(h_k) -> s_k
 build z_k
 ControlEncoder(z_k) -> c_k
-SharedDynamicsBases(h_k, c_k) -> predicted delta h
-CoareaAggregator({h_k}, {c_k}) -> H
+SharedDynamicsBases(s_k, c_k) -> predicted delta s
+CoareaAggregator({s_k}, {c_k}) -> H
 head(H) -> pred
 ```
 
 返回内容包括：
 
 - `pred`
-- `h_layers`
+- `h_layers`：原始层表示
+- `s_layers`：共享状态空间表示
 - `controls`
 - `z`
 - `dynamics_pred`
@@ -408,55 +421,41 @@ head(H) -> pred
 ## 8. 损失和训练工具
 
 ```text
-src/train/losses.py
+src/training.py
 ```
 
 当前包含：
 
 - `regression_loss`
 - `dynamics_consistency_loss`
+- `regression_metrics`
+- `train_one_epoch_multi_iso`
+- `evaluate_multi_iso`
 
 动力学一致性损失：
 
 ```text
-MSE(dynamics_pred, h_{k+1} - h_k)
+MSE(dynamics_pred, s_{k+1} - s_k)
 ```
 
-```text
-src/train/metrics.py
-src/train/engine_multi_iso.py
-```
-
-训练指标和 `multi_iso_dynamics` 训练/验证循环。
+训练指标和 `multi_iso_dynamics` 训练/验证循环也在同一个文件中。
 
 ## 9. 测试
 
 ```text
-tests/test_isosurface_smoke.py
+tests/test_data_pipeline.py
 ```
 
-验证等值面提取、梯度特征、`grad_lap` 特征和 shell-mass quantile tau selection。
+验证等值面提取、梯度特征、`grad_lap` 特征、shell-mass quantile tau selection、multi-tau extraction、component 保留、cache 写入和 `MultiIsoDataset` 读取。
 
 ```text
-tests/test_multi_isosurface_smoke.py
+tests/test_model_pipeline.py
 ```
 
-验证 multi-tau extraction、component 保留、cache 写入和 `MultiIsoDataset` 读取。
+验证底层 PoissonNet encoder、`MultiIsoDynamicsRegressor` forward、component attention pooling、dynamics loss 和聚合权重归一化。
 
 ```text
-tests/test_multi_iso_dynamics_smoke.py
-```
-
-验证 `MultiIsoDynamicsRegressor` 可以完成 forward，验证 dynamics loss 和聚合权重归一化。
-
-```text
-tests/test_poissonnet_encoder_smoke.py
-```
-
-验证底层 PoissonNet encoder 在小 mesh 上能 forward。
-
-```text
-tests/test_train_eval_multi_iso_smoke.py
+tests/test_train_eval.py
 ```
 
 构造极小 multi-iso cache，跑 1 个 epoch，确认：
@@ -464,7 +463,7 @@ tests/test_train_eval_multi_iso_smoke.py
 - `best.pt` 按验证集 MAE 保存
 - `last.pt` 保存
 - `metrics.json` 写出
-- `eval_multi_iso.py` 能加载 `best.pt` 并输出指标
+- `run_multi_iso.py eval` 能加载 `best.pt` 并输出指标
 
 运行：
 

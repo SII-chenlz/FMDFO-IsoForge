@@ -7,6 +7,7 @@ electron density
 → extract isosurface components for shell-mass quantile tau levels
 → encode each surface component with the shared PoissonNet encoder
 → pool components into layer states h_k
+→ project h_k into shared latent states s_k
 → build inter-layer controls c_k
 → apply shared dynamics bases
 → electron-mass/coarea-inspired weighted aggregation
@@ -22,10 +23,9 @@ src/data/isosurface.py              # low-level isosurface geometry/features
 src/data/multi_isosurface.py        # multi-tau extraction and component cache
 src/data/multi_iso_dataset.py       # nested multi-layer dataset
 src/models/poissonnet/              # reusable per-surface encoder
-src/models/multi_iso/               # final multi_iso_dynamics model
-scripts/preprocess_multi_iso.py     # main preprocessing entry point
-scripts/train_multi_iso.py
-scripts/eval_multi_iso.py
+src/models/multi_iso_dynamics.py     # final multi_iso_dynamics model
+src/training.py                      # losses, metrics, train/eval loops
+scripts/run_multi_iso.py             # preprocess/train/eval CLI
 configs/multi_iso_dynamics.yaml
 ```
 
@@ -44,13 +44,13 @@ For scalable mesh operators, install `torch_mesh_ops` and `cholespy`. The code k
 Edit `configs/multi_iso_dynamics.yaml`, then run:
 
 ```bash
-python scripts/preprocess_multi_iso.py --config configs/multi_iso_dynamics.yaml
+python scripts/run_multi_iso.py preprocess --config configs/multi_iso_dynamics.yaml
 ```
 
 Useful debug run:
 
 ```bash
-python scripts/preprocess_multi_iso.py \
+python scripts/run_multi_iso.py preprocess \
   --config configs/multi_iso_dynamics.yaml \
   --max-samples 20
 ```
@@ -81,7 +81,7 @@ num_faces
 ## Train
 
 ```bash
-python scripts/train_multi_iso.py --config configs/multi_iso_dynamics.yaml
+python scripts/run_multi_iso.py train --config configs/multi_iso_dynamics.yaml
 ```
 
 Training writes:
@@ -98,7 +98,7 @@ runs/multi_iso_dynamics/
 ## Evaluate
 
 ```bash
-python scripts/eval_multi_iso.py --config configs/multi_iso_dynamics.yaml
+python scripts/run_multi_iso.py eval --config configs/multi_iso_dynamics.yaml
 ```
 
 ## Implemented
@@ -108,10 +108,12 @@ python scripts/eval_multi_iso.py --config configs/multi_iso_dynamics.yaml
 - all connected components retained per layer
 - `MultiIsoDataset`
 - inter-layer feature construction `z_k`
+- shared layer latent projection `h_k -> s_k`
 - `ControlEncoder`
 - `SharedDynamicsBases`
+- dynamics warmup/ramp support for `lambda_dyn`
 - dynamics consistency loss
-- electron-mass/coarea-inspired aggregation
+- component electron-mass weighted state aggregation
 - `MultiIsoDynamicsRegressor`
 - train/eval scripts with best checkpoint selected by validation MAE
 
