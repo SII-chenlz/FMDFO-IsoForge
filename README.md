@@ -63,10 +63,10 @@ data/processed_multi_iso_dynamics/
   split.json
   target_stats.json
   preprocess_stats.json
-  meshes/<mol_id>.npz
+  samples.sqlite
 ```
 
-Each sample cache stores a nested multi-layer, multi-component mesh structure. The manifest records per-layer and per-component:
+By default, samples are packed into `samples.sqlite` instead of one `.npz` file per molecule. Each packed sample stores a nested multi-layer, multi-component mesh structure and cached mesh operators for training. The manifest records per-layer and per-component:
 
 ```text
 tau

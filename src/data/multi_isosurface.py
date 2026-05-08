@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import io
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -271,17 +272,14 @@ def multi_iso_manifest_row(
     }
 
 
-def save_multi_iso_npz(
-    path: str | Path,
+def multi_iso_npz_arrays(
     sample: MultiIsoSample,
     atom_coords: np.ndarray,
     atom_types: np.ndarray,
     target: float,
     cache_mesh_ops: bool = False,
     mesh_ops_backend: str = "auto",
-) -> None:
-    path = Path(path)
-    path.parent.mkdir(parents=True, exist_ok=True)
+) -> dict[str, np.ndarray]:
     arrays: dict[str, np.ndarray] = {
         "num_layers": np.asarray(len(sample.layers), dtype=np.int64),
         "taus": sample.taus.astype(np.float32),
@@ -322,4 +320,47 @@ def save_multi_iso_npz(
                     arrays[f"{comp_prefix}_lap_values"] = op_cache["lap_values"].numpy().astype(np.float32)
                 if "stiffness" in op_cache:
                     arrays[f"{comp_prefix}_stiffness"] = op_cache["stiffness"].numpy().astype(np.float32)
+    return arrays
+
+
+def multi_iso_npz_bytes(
+    sample: MultiIsoSample,
+    atom_coords: np.ndarray,
+    atom_types: np.ndarray,
+    target: float,
+    cache_mesh_ops: bool = False,
+    mesh_ops_backend: str = "auto",
+) -> bytes:
+    arrays = multi_iso_npz_arrays(
+        sample,
+        atom_coords=atom_coords,
+        atom_types=atom_types,
+        target=target,
+        cache_mesh_ops=cache_mesh_ops,
+        mesh_ops_backend=mesh_ops_backend,
+    )
+    buffer = io.BytesIO()
+    np.savez_compressed(buffer, **arrays)
+    return buffer.getvalue()
+
+
+def save_multi_iso_npz(
+    path: str | Path,
+    sample: MultiIsoSample,
+    atom_coords: np.ndarray,
+    atom_types: np.ndarray,
+    target: float,
+    cache_mesh_ops: bool = False,
+    mesh_ops_backend: str = "auto",
+) -> None:
+    path = Path(path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    arrays = multi_iso_npz_arrays(
+        sample,
+        atom_coords=atom_coords,
+        atom_types=atom_types,
+        target=target,
+        cache_mesh_ops=cache_mesh_ops,
+        mesh_ops_backend=mesh_ops_backend,
+    )
     np.savez_compressed(path, **arrays)

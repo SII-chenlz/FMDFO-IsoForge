@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import io
 from pathlib import Path
 from typing import Any
 
@@ -8,6 +9,7 @@ import torch
 from torch.utils.data import Dataset
 
 from src.data.manifest import load_manifest
+from src.data.packed_cache import PackedSampleReader
 from src.utils.io import read_json
 
 
@@ -44,14 +46,25 @@ class MultiIsoDataset(Dataset):
         stats = read_json(self.processed_dir / "target_stats.json")
         self.target_mean = float(stats["mean"])
         self.target_std = float(stats["std"])
+        self._packed_reader: PackedSampleReader | None = None
+
+    def _load_npz(self, row: dict[str, Any]) -> np.lib.npyio.NpzFile:
+        storage = row.get("storage", "npz")
+        if storage == "sqlite":
+            if self._packed_reader is None:
+                cache_path = row.get("cache_path", "samples.sqlite")
+                self._packed_reader = PackedSampleReader(self.processed_dir / cache_path)
+            return np.load(io.BytesIO(self._packed_reader.read(row["mol_id"])))
+        if storage == "npz":
+            return np.load(self.processed_dir / row["mesh_path"])
+        raise ValueError(f"Unsupported sample storage={storage!r}.")
 
     def __len__(self) -> int:
         return len(self.rows)
 
     def __getitem__(self, idx: int) -> dict[str, Any]:
         row = self.rows[idx]
-        cache_path = self.processed_dir / row["mesh_path"]
-        data = np.load(cache_path)
+        data = self._load_npz(row)
         target = float(row["target"])
         target_norm = (target - self.target_mean) / self.target_std
 

@@ -15,7 +15,8 @@ sys.path.insert(0, str(ROOT))
 
 from src.data.manifest import load_splits, load_targets, save_manifest, save_split_and_stats
 from src.data.multi_iso_dataset import MultiIsoDataset, multi_iso_collate
-from src.data.multi_isosurface import extract_multi_isosurfaces, multi_iso_manifest_row, save_multi_iso_npz
+from src.data.multi_isosurface import extract_multi_isosurfaces, multi_iso_manifest_row, multi_iso_npz_bytes, save_multi_iso_npz
+from src.data.packed_cache import PackedSampleWriter
 from src.models.multi_iso_dynamics import MultiIsoDynamicsRegressor
 from src.training import evaluate_multi_iso, prefix_metrics, train_one_epoch_multi_iso
 from src.utils.io import read_json, read_yaml, write_json
@@ -109,12 +110,22 @@ def run_preprocess(args: argparse.Namespace) -> None:
     feature_version = str(args.feature_version or preprocess_cfg.get("feature_version"))
     cache_mesh_ops = bool(args.cache_mesh_ops or preprocess_cfg.get("cache_mesh_ops", False))
     mesh_ops_backend = args.mesh_ops_backend or str(preprocess_cfg.get("mesh_ops_backend", "auto"))
+    cache_format = str(args.cache_format or preprocess_cfg.get("cache_format", "sqlite"))
+    if cache_format not in {"sqlite", "npz"}:
+        raise ValueError(f"Unsupported cache_format={cache_format!r}; expected 'sqlite' or 'npz'.")
     max_samples = args.max_samples if args.max_samples is not None else data_cfg.get("max_samples")
     if max_samples is not None:
         max_samples = int(max_samples)
 
+    processed_dir.mkdir(parents=True, exist_ok=True)
     mesh_dir = processed_dir / "meshes"
-    mesh_dir.mkdir(parents=True, exist_ok=True)
+    if cache_format == "npz":
+        mesh_dir.mkdir(parents=True, exist_ok=True)
+    sqlite_path = processed_dir / "samples.sqlite"
+    if cache_format == "sqlite":
+        for stale_path in (sqlite_path, sqlite_path.with_name(sqlite_path.name + "-journal")):
+            if stale_path.exists():
+                stale_path.unlink()
     logger.info(f"Loading EDBench PKL: {pkl_path}")
     with open(pkl_path, "rb") as f:
         raw = pickle.load(f)
@@ -139,52 +150,81 @@ def run_preprocess(args: argparse.Namespace) -> None:
     }
     failures: list[dict[str, str]] = []
 
-    for mol_id in tqdm(mol_ids, desc="multi-iso", unit="mol"):
-        out_path = mesh_dir / f"{mol_id}.npz"
-        try:
-            entry = raw[raw_key_by_id[mol_id]]
-            mol = entry["mol"]
-            ed = entry["electronic_density"]
-            atom_coords = mol["coords"]
-            atom_types = mol["x"]
-            sample = extract_multi_isosurfaces(
-                ed["coords"],
-                ed["density"],
-                tau_strategy=tau_strategy,
-                num_levels=num_levels,
-                quantiles=quantiles,
-                smooth_sigma=smooth_sigma,
-                min_component_vertices=min_component_vertices,
-                feature_version=feature_version,
-            )
-            save_multi_iso_npz(
-                out_path,
-                sample,
-                atom_coords=atom_coords,
-                atom_types=atom_types,
-                target=float(targets[mol_id]),
-                cache_mesh_ops=cache_mesh_ops,
-                mesh_ops_backend=mesh_ops_backend,
-            )
-            rows.append(
-                multi_iso_manifest_row(
-                    mol_id=mol_id,
-                    split=split_by_id[mol_id],
-                    mesh_path=str(out_path.relative_to(processed_dir)),
-                    target=float(targets[mol_id]),
-                    sample=sample,
-                    num_atoms=len(atom_types),
+    writer_ctx = PackedSampleWriter(sqlite_path) if cache_format == "sqlite" else None
+    try:
+        for mol_id in tqdm(mol_ids, desc="multi-iso", unit="mol"):
+            out_path = mesh_dir / f"{mol_id}.npz"
+            try:
+                entry = raw[raw_key_by_id[mol_id]]
+                mol = entry["mol"]
+                ed = entry["electronic_density"]
+                atom_coords = mol["coords"]
+                atom_types = mol["x"]
+                sample = extract_multi_isosurfaces(
+                    ed["coords"],
+                    ed["density"],
+                    tau_strategy=tau_strategy,
+                    num_levels=num_levels,
+                    quantiles=quantiles,
+                    smooth_sigma=smooth_sigma,
+                    min_component_vertices=min_component_vertices,
+                    feature_version=feature_version,
                 )
-            )
-            counts["ok"] += 1
-            counts["total_layers"] += len(sample.layers)
-            for layer in sample.layers:
-                counts["total_components"] += len(layer.components)
-                if len(layer.components) > 1:
-                    counts["multi_component_layers"] += 1
-        except Exception as exc:
-            counts["failed"] += 1
-            failures.append({"mol_id": mol_id, "error": f"{type(exc).__name__}: {exc}"})
+                if cache_format == "sqlite":
+                    assert writer_ctx is not None
+                    writer_ctx.write(
+                        mol_id,
+                        multi_iso_npz_bytes(
+                            sample,
+                            atom_coords=atom_coords,
+                            atom_types=atom_types,
+                            target=float(targets[mol_id]),
+                            cache_mesh_ops=cache_mesh_ops,
+                            mesh_ops_backend=mesh_ops_backend,
+                        ),
+                    )
+                    row = multi_iso_manifest_row(
+                        mol_id=mol_id,
+                        split=split_by_id[mol_id],
+                        mesh_path="",
+                        target=float(targets[mol_id]),
+                        sample=sample,
+                        num_atoms=len(atom_types),
+                    )
+                    row["storage"] = "sqlite"
+                    row["cache_path"] = sqlite_path.name
+                else:
+                    save_multi_iso_npz(
+                        out_path,
+                        sample,
+                        atom_coords=atom_coords,
+                        atom_types=atom_types,
+                        target=float(targets[mol_id]),
+                        cache_mesh_ops=cache_mesh_ops,
+                        mesh_ops_backend=mesh_ops_backend,
+                    )
+                    row = multi_iso_manifest_row(
+                        mol_id=mol_id,
+                        split=split_by_id[mol_id],
+                        mesh_path=str(out_path.relative_to(processed_dir)),
+                        target=float(targets[mol_id]),
+                        sample=sample,
+                        num_atoms=len(atom_types),
+                    )
+                    row["storage"] = "npz"
+                rows.append(row)
+                counts["ok"] += 1
+                counts["total_layers"] += len(sample.layers)
+                for layer in sample.layers:
+                    counts["total_components"] += len(layer.components)
+                    if len(layer.components) > 1:
+                        counts["multi_component_layers"] += 1
+            except Exception as exc:
+                counts["failed"] += 1
+                failures.append({"mol_id": mol_id, "error": f"{type(exc).__name__}: {exc}"})
+    finally:
+        if writer_ctx is not None:
+            writer_ctx.close()
 
     save_manifest(rows, processed_dir)
     stats = save_split_and_stats(rows, splits, processed_dir, target_index=target_index, target_name=target_name)
@@ -375,6 +415,7 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--feature-version")
     p.add_argument("--cache-mesh-ops", action="store_true")
     p.add_argument("--mesh-ops-backend")
+    p.add_argument("--cache-format", choices=["sqlite", "npz"])
     p.add_argument("--max-samples", type=int)
     p.set_defaults(func=run_preprocess)
 

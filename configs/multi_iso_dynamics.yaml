@@ -16,6 +16,7 @@ preprocess:
   min_component_vertices: 10
   cache_mesh_ops: true
   mesh_ops_backend: auto
+  cache_format: sqlite
 
 model:
   input_dim: 8
@@ -33,7 +34,7 @@ model:
   aggregation_dim: 128
   readout_hidden_dim: 128
   weight_mode: electron_mass
-  pooling_type: component_attention
+  pooling_type: component_area_weighted
   component_attention_heads: 4
   use_projected_layer_latent: true
   use_component_layer_masses: true

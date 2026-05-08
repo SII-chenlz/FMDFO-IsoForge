@@ -67,6 +67,10 @@ def _layer(layer_id: int, tau: float, scale: float, num_components: int = 1) -> 
     }
 
 
+def _component_vertex_mass_sum(component: dict) -> torch.Tensor:
+    return component["mesh_ops"]["vertex_mass"].sum()
+
+
 def test_poissonnet_encoder_forward_dense_backend():
     verts, faces = _tetra_mesh()
     normals = torch.nn.functional.normalize(verts, dim=-1)
@@ -107,7 +111,7 @@ def test_electron_mass_state_weights_include_tau_factor():
     assert torch.allclose(volume_weights, torch.tensor([0.5, 0.5]))
 
 
-def test_component_attention_forward_without_atom_coords_variable_components():
+def test_component_area_weighted_forward_without_atom_coords_variable_components():
     batch = {
         "mol_id": ["synthetic"],
         "layers": [
@@ -132,8 +136,7 @@ def test_component_attention_forward_without_atom_coords_variable_components():
             "cmlp_modulate": True,
             "cmlp_nlayers": 1,
             "weight_mode": "electron_mass",
-            "pooling_type": "component_attention",
-            "component_attention_heads": 4,
+            "pooling_type": "component_area_weighted",
         },
     )
     out = model(batch)
@@ -151,12 +154,20 @@ def test_component_attention_forward_without_atom_coords_variable_components():
     assert out["debug"]["h_layers_raw"].shape == (3, 16)
     assert out["debug"]["s_layers"].shape == (3, 16)
     assert out["debug"]["layer_electron_masses"].shape == (3,)
+    assert out["debug"]["component_tokens"][0].shape == (1, 16)
+    assert out["debug"]["component_tokens"][1].shape == (2, 16)
+    assert out["debug"]["component_tokens"][2].shape == (3, 16)
     assert out["debug"]["component_centers"][0].shape == (1, 3)
     assert out["debug"]["component_centers"][1].shape == (2, 3)
     assert out["debug"]["component_centers"][2].shape == (3, 3)
     for weights in out["debug"]["component_attention_weights"]:
         assert torch.allclose(weights.sum(), torch.tensor(1.0), atol=1e-6)
-    assert torch.allclose(out["debug"]["component_attention_weights"][0], torch.tensor([1.0]), atol=1e-6)
+    expected_area_weights = []
+    for layer in batch["layers"]:
+        masses = torch.stack([_component_vertex_mass_sum(component) for component in layer["components"]], dim=0)
+        expected_area_weights.append(masses / masses.sum())
+    for got, exp in zip(out["debug"]["component_attention_weights"], expected_area_weights):
+        assert torch.allclose(got, exp, atol=1e-6)
     assert torch.isfinite(out["pred"]).all()
     assert torch.isfinite(dyn_loss).all()
     assert torch.allclose(out["state_weights"].sum(), torch.tensor(1.0), atol=1e-6)

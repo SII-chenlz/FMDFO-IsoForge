@@ -298,6 +298,14 @@ class ComponentAttentionPool(nn.Module):
         return pooled, attn.mean(dim=0)
 
 
+def _normalize_component_weights(masses: torch.Tensor, eps: float = 1e-8) -> torch.Tensor:
+    masses = torch.nan_to_num(masses, nan=0.0, posinf=0.0, neginf=0.0).clamp_min(0.0)
+    total = masses.sum()
+    if float(total.detach().cpu()) <= eps:
+        return torch.full_like(masses, 1.0 / max(masses.numel(), 1))
+    return masses / total.clamp_min(eps)
+
+
 def _layer_delta_taus_from_layers(layers: list[dict], device: torch.device, dtype: torch.dtype) -> torch.Tensor:
     taus = []
     for layer in layers:
@@ -323,8 +331,8 @@ class MultiIsoDynamicsRegressor(nn.Module):
     ):
         super().__init__()
         config = {} if config is None else dict(config)
-        self.pooling_type = str(config.get("pooling_type", "component_attention"))
-        if self.pooling_type != "component_attention":
+        self.pooling_type = str(config.get("pooling_type", "component_area_weighted"))
+        if self.pooling_type not in {"component_area_weighted", "component_coarea_weighted", "component_attention"}:
             raise ValueError(f"Unsupported pooling_type={self.pooling_type!r}.")
         self.encoder = PoissonMeshEncoder(
             input_dim=input_dim,
@@ -338,17 +346,21 @@ class MultiIsoDynamicsRegressor(nn.Module):
             hidden_dim=control_hidden_dim,
         )
         self.dynamics = SharedDynamicsBases(hidden_dim=hidden_dim, num_bases=num_dynamics_bases)
-        component_token_dim = hidden_dim + 7
-        self.component_token_mlp = nn.Sequential(
-            nn.Linear(component_token_dim, hidden_dim),
-            nn.GELU(),
-            nn.Linear(hidden_dim, hidden_dim),
-        )
-        self.component_pool = ComponentAttentionPool(
-            token_dim=hidden_dim,
-            hidden_dim=hidden_dim,
-            num_heads=int(config.get("component_attention_heads", 4)),
-        )
+        if self.pooling_type == "component_attention":
+            component_token_dim = hidden_dim + 7
+            self.component_token_mlp = nn.Sequential(
+                nn.Linear(component_token_dim, hidden_dim),
+                nn.GELU(),
+                nn.Linear(hidden_dim, hidden_dim),
+            )
+            self.component_pool = ComponentAttentionPool(
+                token_dim=hidden_dim,
+                hidden_dim=hidden_dim,
+                num_heads=int(config.get("component_attention_heads", 4)),
+            )
+        else:
+            self.component_token_mlp = None
+            self.component_pool = None
         self.aggregator = CoareaAggregator(
             hidden_dim=hidden_dim,
             control_dim=num_dynamics_bases,
@@ -472,6 +484,58 @@ class MultiIsoDynamicsRegressor(nn.Module):
             "attention_weights": attn_weights,
         }
 
+    def _encode_layer_component_weighted(
+        self,
+        layer: dict[str, Any],
+        delta_tau: torch.Tensor,
+        weight_kind: str,
+    ) -> tuple[torch.Tensor, dict[str, Any]]:
+        component_embeddings = []
+        component_centers = []
+        coarea_masses = []
+        electron_masses = []
+        area_masses = []
+        tau = self._layer_tau(layer, dtype=torch.float32)
+        delta_tau = delta_tau.to(device=self.device, dtype=torch.float32)
+        for component in layer["components"]:
+            encoded = self._encode_component(component)
+            vertex_mass = encoded["vertex_mass"]
+            component_embedding = (encoded["vertex_features"] * vertex_mass.unsqueeze(-1)).sum(dim=0)
+            component_embedding = component_embedding / vertex_mass.sum().clamp_min(1e-8)
+            pooled = coarea_weighted_surface_pool(
+                vertex_features=encoded["vertex_features"],
+                verts=encoded["verts"],
+                vertex_mass=vertex_mass,
+                abs_grad_rho=self._component_abs_grad(component, encoded["vertex_features"]),
+            )
+            area_mass = vertex_mass.sum()
+            coarea_mass = pooled["coarea_mass"]
+            electron_mass = tau.to(dtype=coarea_mass.dtype).abs() * delta_tau.to(dtype=coarea_mass.dtype) * coarea_mass
+            component_embeddings.append(component_embedding)
+            component_centers.append(pooled["center"])
+            area_masses.append(area_mass)
+            coarea_masses.append(coarea_mass)
+            electron_masses.append(electron_mass)
+
+        emb_t = torch.stack(component_embeddings, dim=0)
+        area_mass_t = torch.stack(area_masses, dim=0)
+        coarea_mass_t = torch.stack(coarea_masses, dim=0)
+        electron_mass_t = torch.stack(electron_masses, dim=0)
+        mass_for_pool = area_mass_t if weight_kind == "area" else coarea_mass_t
+        weights = _normalize_component_weights(mass_for_pool)
+        h_layer = (weights.unsqueeze(-1) * emb_t).sum(dim=0)
+        return h_layer, {
+            "component_tokens": emb_t,
+            "component_centers": torch.stack(component_centers, dim=0),
+            "coarea_masses": coarea_mass_t,
+            "electron_masses": electron_mass_t,
+            "area_masses": area_mass_t,
+            "layer_coarea_mass": coarea_mass_t.sum(),
+            "layer_electron_mass": electron_mass_t.sum(),
+            "layer_area_mass": area_mass_t.sum(),
+            "attention_weights": weights,
+        }
+
     def forward(self, batch: dict[str, Any]) -> dict[str, torch.Tensor]:
         layers = batch["layers"]
         if len(layers) == 0:
@@ -481,7 +545,12 @@ class MultiIsoDynamicsRegressor(nn.Module):
         layer_embeddings = []
         component_debug = []
         for layer_idx, layer in enumerate(layers):
-            h_layer, layer_debug = self._encode_layer_component_attention(layer, delta_taus[layer_idx])
+            if self.pooling_type == "component_attention":
+                h_layer, layer_debug = self._encode_layer_component_attention(layer, delta_taus[layer_idx])
+            elif self.pooling_type == "component_coarea_weighted":
+                h_layer, layer_debug = self._encode_layer_component_weighted(layer, delta_taus[layer_idx], "coarea")
+            else:
+                h_layer, layer_debug = self._encode_layer_component_weighted(layer, delta_taus[layer_idx], "area")
             component_debug.append(layer_debug)
             layer_embeddings.append(h_layer)
         h_layers = torch.stack(layer_embeddings, dim=0)
