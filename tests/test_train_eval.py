@@ -72,7 +72,15 @@ def _write_processed(processed_dir):
         mesh_path = mesh_dir / f"{mol_id}.npz"
         atom_coords = np.asarray([[0.0, 0.0, 0.0]], dtype=np.float32)
         atom_types = np.asarray([1], dtype=np.int64)
-        save_multi_iso_npz(mesh_path, sample, atom_coords=atom_coords, atom_types=atom_types, target=targets[mol_id])
+        save_multi_iso_npz(
+            mesh_path,
+            sample,
+            atom_coords=atom_coords,
+            atom_types=atom_types,
+            target=targets[mol_id],
+            cache_mesh_ops=True,
+            mesh_ops_backend="dense",
+        )
         rows.append(
             multi_iso_manifest_row(
                 mol_id=mol_id,

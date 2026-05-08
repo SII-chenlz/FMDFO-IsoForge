@@ -89,7 +89,15 @@ def test_multi_isosurface_components_cache_and_dataset(tmp_path):
     cache_path = processed_dir / "meshes" / "mol0.npz"
     atom_coords = np.array([[-1.1, 0.0, 0.0], [1.1, 0.0, 0.0]], dtype=np.float32)
     atom_types = np.array([1, 1], dtype=np.int64)
-    save_multi_iso_npz(cache_path, sample, atom_coords=atom_coords, atom_types=atom_types, target=-3.0)
+    save_multi_iso_npz(
+        cache_path,
+        sample,
+        atom_coords=atom_coords,
+        atom_types=atom_types,
+        target=-3.0,
+        cache_mesh_ops=True,
+        mesh_ops_backend="dense",
+    )
     row = multi_iso_manifest_row(
         mol_id="mol0",
         split="train",
@@ -109,6 +117,12 @@ def test_multi_isosurface_components_cache_and_dataset(tmp_path):
     assert len(item["layers"]) == 2
     assert item["atom_coords"].shape == (2, 3)
     assert item["layers"][0]["components"][0]["x"].shape[1] == 8
+    mesh_ops = item["layers"][0]["components"][0]["mesh_ops"]
+    assert mesh_ops is not None
+    assert mesh_ops["vertex_mass"].shape[0] == item["layers"][0]["components"][0]["verts"].shape[0]
+    assert mesh_ops["G"].shape[1] == item["layers"][0]["components"][0]["verts"].shape[0]
+    assert mesh_ops["M"].shape[0] == mesh_ops["G"].shape[0]
+    assert "stiffness" in mesh_ops or "lap_indices" in mesh_ops
 
     batch = multi_iso_collate([item])
     assert batch["mol_id"] == ["mol0"]

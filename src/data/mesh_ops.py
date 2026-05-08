@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+from typing import Any
 
 import torch
 
@@ -20,6 +21,43 @@ class MeshOperators:
     solvers: list[object]
     G: torch.Tensor
     M: torch.Tensor
+
+
+def _factorize_sparse_laplacian(
+    indices: torch.Tensor,
+    values: torch.Tensor,
+    num_verts: int,
+    device: torch.device,
+    dtype: torch.dtype,
+) -> object:
+    import cholespy
+
+    base = torch.sparse_coo_tensor(
+        indices.to(device=device, dtype=torch.long),
+        values.to(device=device, dtype=dtype),
+        (num_verts, num_verts),
+        device=device,
+        dtype=dtype,
+    ).coalesce()
+    eps = 1e-6
+    for _ in range(5):
+        try:
+            diag = torch.sparse.spdiags(
+                eps * torch.ones(num_verts, device=device, dtype=dtype),
+                torch.zeros(1, dtype=torch.long, device=device),
+                (num_verts, num_verts),
+            )
+            mat = (base + diag).coalesce()
+            return cholespy.CholeskySolverF(
+                n_rows=mat.shape[-1],
+                ii=mat._indices()[0],
+                jj=mat._indices()[1],
+                x=mat._values(),
+                type=cholespy.MatrixType.COO,
+            )
+        except Exception:
+            eps *= 10.0
+    raise RuntimeError("Failed to factorize cached Laplacian.")
 
 
 def _construct_with_torch_mesh_ops(
@@ -76,6 +114,40 @@ def _construct_with_torch_mesh_ops(
     return MeshOperators(vertex_mass=vertex_mass, solvers=solvers, G=G, M=M)
 
 
+def _construct_cache_with_torch_mesh_ops(
+    verts: torch.Tensor,
+    faces: torch.Tensor,
+    high_precision: bool = False,
+) -> dict[str, torch.Tensor | str]:
+    import torch_mesh_ops as tmo
+
+    if verts.ndim == 2:
+        verts = verts.unsqueeze(0)
+        faces = faces.unsqueeze(0)
+    verts = verts.contiguous()
+    faces = faces.contiguous()
+    if high_precision:
+        verts = verts.double()
+
+    if verts.shape[0] != 1:
+        raise ValueError("Mesh operator cache currently supports one mesh at a time.")
+
+    vertex_mass = tmo.vertex_mass_batched(verts, faces, 1e-8).float()[0]
+    face_areas = tmo.face_areas_batched(verts, faces).float()[0]
+    edge_lengths = tmo.edge_lengths_batched(verts, faces)
+    G = tmo.intrinsic_gradient_batched(edge_lengths, faces).float()[0]
+    M = torch.repeat_interleave(face_areas, 2, dim=-1)
+    lap = tmo.cotangent_laplacian_batched(verts, faces, 1e-10).float()[0].coalesce()
+    return {
+        "backend": "torch_mesh_ops",
+        "vertex_mass": vertex_mass.cpu(),
+        "G": G.cpu(),
+        "M": M.cpu(),
+        "lap_indices": lap._indices().cpu(),
+        "lap_values": lap._values().cpu(),
+    }
+
+
 def _dense_single_mesh_ops(verts: torch.Tensor, faces: torch.Tensor) -> MeshOperators:
     device = verts.device
     dtype = verts.dtype
@@ -114,6 +186,91 @@ def _dense_single_mesh_ops(verts: torch.Tensor, faces: torch.Tensor) -> MeshOper
         G=G.unsqueeze(0),
         M=M.unsqueeze(0),
     )
+
+
+def _construct_cache_dense(verts: torch.Tensor, faces: torch.Tensor) -> dict[str, torch.Tensor | str]:
+    ops = _dense_single_mesh_ops(verts, faces)
+    return {
+        "backend": "dense",
+        "vertex_mass": ops.vertex_mass[0].cpu(),
+        "G": ops.G[0].cpu(),
+        "M": ops.M[0].cpu(),
+        "stiffness": ops.solvers[0].matrix.cpu(),
+    }
+
+
+@torch.no_grad()
+def construct_mesh_operator_cache(
+    verts: torch.Tensor,
+    faces: torch.Tensor,
+    backend: str = "auto",
+    high_precision: bool = False,
+) -> dict[str, torch.Tensor | str]:
+    """Build serializable mesh operators for a single component.
+
+    The returned tensors only depend on mesh geometry. Solver objects are
+    intentionally not serialized; they are reconstructed from the cached
+    Laplacian/stiffness matrix at training time.
+    """
+    if verts.ndim == 3:
+        if verts.shape[0] != 1:
+            raise ValueError("Mesh operator cache currently supports one mesh at a time.")
+        verts_0 = verts[0]
+        faces_0 = faces[0]
+    else:
+        verts_0 = verts
+        faces_0 = faces
+
+    if backend in {"auto", "torch_mesh_ops"}:
+        try:
+            return _construct_cache_with_torch_mesh_ops(verts_0, faces_0, high_precision=high_precision)
+        except Exception:
+            if backend == "torch_mesh_ops":
+                raise
+
+    return _construct_cache_dense(verts_0, faces_0)
+
+
+def mesh_operators_from_cache(
+    cache: dict[str, Any],
+    device: torch.device,
+    dtype: torch.dtype = torch.float32,
+    backend: str = "auto",
+) -> MeshOperators:
+    vertex_mass = cache["vertex_mass"].to(device=device, dtype=dtype).unsqueeze(0)
+    G = cache["G"].to(device=device, dtype=dtype).unsqueeze(0)
+    M = cache["M"].to(device=device, dtype=dtype).unsqueeze(0)
+    num_verts = int(vertex_mass.shape[1])
+
+    cache_backend = str(cache.get("backend", ""))
+    solvers: list[object]
+    if "lap_indices" in cache and backend != "dense":
+        try:
+            solvers = [
+                _factorize_sparse_laplacian(
+                    cache["lap_indices"],
+                    cache["lap_values"],
+                    num_verts=num_verts,
+                    device=device,
+                    dtype=dtype,
+                )
+            ]
+        except Exception:
+            if backend == "torch_mesh_ops":
+                raise
+            stiffness = G[0].transpose(0, 1) @ (M[0].unsqueeze(-1) * G[0])
+            stiffness = stiffness + 1e-6 * torch.eye(num_verts, device=device, dtype=dtype)
+            solvers = [DensePoissonSolver(stiffness)]
+    elif "stiffness" in cache:
+        solvers = [DensePoissonSolver(cache["stiffness"].to(device=device, dtype=dtype))]
+    elif cache_backend == "torch_mesh_ops":
+        stiffness = G[0].transpose(0, 1) @ (M[0].unsqueeze(-1) * G[0])
+        stiffness = stiffness + 1e-6 * torch.eye(num_verts, device=device, dtype=dtype)
+        solvers = [DensePoissonSolver(stiffness)]
+    else:
+        raise ValueError("Cached mesh operators must contain either lap_indices/lap_values or stiffness.")
+
+    return MeshOperators(vertex_mass=vertex_mass, solvers=solvers, G=G, M=M)
 
 
 @torch.no_grad()

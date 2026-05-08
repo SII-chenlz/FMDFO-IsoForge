@@ -107,6 +107,8 @@ def run_preprocess(args: argparse.Namespace) -> None:
         else preprocess_cfg.get("min_component_vertices")
     )
     feature_version = str(args.feature_version or preprocess_cfg.get("feature_version"))
+    cache_mesh_ops = bool(args.cache_mesh_ops or preprocess_cfg.get("cache_mesh_ops", False))
+    mesh_ops_backend = args.mesh_ops_backend or str(preprocess_cfg.get("mesh_ops_backend", "auto"))
     max_samples = args.max_samples if args.max_samples is not None else data_cfg.get("max_samples")
     if max_samples is not None:
         max_samples = int(max_samples)
@@ -161,6 +163,8 @@ def run_preprocess(args: argparse.Namespace) -> None:
                 atom_coords=atom_coords,
                 atom_types=atom_types,
                 target=float(targets[mol_id]),
+                cache_mesh_ops=cache_mesh_ops,
+                mesh_ops_backend=mesh_ops_backend,
             )
             rows.append(
                 multi_iso_manifest_row(
@@ -369,6 +373,8 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--smooth-sigma", type=float)
     p.add_argument("--min-component-vertices", type=int)
     p.add_argument("--feature-version")
+    p.add_argument("--cache-mesh-ops", action="store_true")
+    p.add_argument("--mesh-ops-backend")
     p.add_argument("--max-samples", type=int)
     p.set_defaults(func=run_preprocess)
 

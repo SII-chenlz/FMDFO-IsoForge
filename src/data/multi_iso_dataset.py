@@ -15,6 +15,26 @@ def _scalar_tensor(value: np.ndarray | float, dtype: torch.dtype = torch.float32
     return torch.tensor(float(np.asarray(value)), dtype=dtype)
 
 
+def _component_mesh_ops(data: np.lib.npyio.NpzFile, comp_prefix: str) -> dict[str, torch.Tensor | str] | None:
+    if f"{comp_prefix}_G" not in data:
+        raise ValueError(
+            f"Cached mesh operators are missing for {comp_prefix}. "
+            "Re-run preprocessing with --cache-mesh-ops."
+        )
+    out: dict[str, torch.Tensor | str] = {
+        "backend": str(np.asarray(data[f"{comp_prefix}_ops_backend"])) if f"{comp_prefix}_ops_backend" in data else "cached",
+        "vertex_mass": torch.from_numpy(data[f"{comp_prefix}_vertex_mass"].astype(np.float32)),
+        "G": torch.from_numpy(data[f"{comp_prefix}_G"].astype(np.float32)),
+        "M": torch.from_numpy(data[f"{comp_prefix}_M"].astype(np.float32)),
+    }
+    if f"{comp_prefix}_lap_indices" in data:
+        out["lap_indices"] = torch.from_numpy(data[f"{comp_prefix}_lap_indices"].astype(np.int64))
+        out["lap_values"] = torch.from_numpy(data[f"{comp_prefix}_lap_values"].astype(np.float32))
+    if f"{comp_prefix}_stiffness" in data:
+        out["stiffness"] = torch.from_numpy(data[f"{comp_prefix}_stiffness"].astype(np.float32))
+    return out
+
+
 class MultiIsoDataset(Dataset):
     def __init__(self, processed_dir: str | Path, split: str):
         self.processed_dir = Path(processed_dir)
@@ -53,6 +73,7 @@ class MultiIsoDataset(Dataset):
                         "surface_area": _scalar_tensor(data[f"{comp_prefix}_surface_area"]),
                         "enclosed_volume": _scalar_tensor(data[f"{comp_prefix}_enclosed_volume"]),
                         "mean_abs_grad_rho": _scalar_tensor(data[f"{comp_prefix}_mean_abs_grad_rho"]),
+                        "mesh_ops": _component_mesh_ops(data, comp_prefix),
                     }
                 )
             layers.append(

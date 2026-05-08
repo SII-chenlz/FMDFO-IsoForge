@@ -6,7 +6,7 @@ from typing import Any
 import torch
 import torch.nn as nn
 
-from src.data.mesh_ops import construct_mesh_operators
+from src.data.mesh_ops import mesh_operators_from_cache
 from src.models.poissonnet import PoissonMeshEncoder
 
 
@@ -379,7 +379,15 @@ class MultiIsoDynamicsRegressor(nn.Module):
         x = component["x"].to(self.device).float().unsqueeze(0)
         verts = component["verts"].to(self.device).float().unsqueeze(0)
         faces = component["faces"].to(self.device).long().unsqueeze(0)
-        ops = construct_mesh_operators(verts, faces, backend=self.mesh_ops_backend, high_precision=True)
+        cached_ops = component.get("mesh_ops")
+        if cached_ops is None:
+            raise ValueError("component is missing cached mesh_ops; re-run preprocessing with --cache-mesh-ops.")
+        ops = mesh_operators_from_cache(
+            cached_ops,
+            device=self.device,
+            dtype=x.dtype,
+            backend=self.mesh_ops_backend,
+        )
         enc = self.encoder(
             x=x,
             M=ops.M.to(self.device),

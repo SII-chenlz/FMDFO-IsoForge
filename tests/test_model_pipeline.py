@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import torch
 
-from src.data.mesh_ops import construct_mesh_operators
+from src.data.mesh_ops import construct_mesh_operator_cache, construct_mesh_operators
 from src.models.multi_iso_dynamics import MultiIsoDynamicsRegressor, compute_state_weights
 from src.models.poissonnet import PoissonMeshEncoder
 from src.training import dynamics_consistency_loss
@@ -41,9 +41,20 @@ def _tetra_component(tau: float, shift: float = 0.0, scale: float = 1.0) -> dict
     }
 
 
+def _with_cached_ops(component: dict) -> dict:
+    component = dict(component)
+    component["mesh_ops"] = construct_mesh_operator_cache(
+        component["verts"],
+        component["faces"],
+        backend="dense",
+        high_precision=True,
+    )
+    return component
+
+
 def _layer(layer_id: int, tau: float, scale: float, num_components: int = 1) -> dict:
     components = [
-        _tetra_component(tau=tau, shift=1.5 * component_id, scale=scale + 0.1 * component_id)
+        _with_cached_ops(_tetra_component(tau=tau, shift=1.5 * component_id, scale=scale + 0.1 * component_id))
         for component_id in range(num_components)
     ]
     return {

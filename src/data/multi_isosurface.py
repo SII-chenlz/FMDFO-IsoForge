@@ -5,7 +5,9 @@ from pathlib import Path
 from typing import Any
 
 import numpy as np
+import torch
 
+from src.data.mesh_ops import construct_mesh_operator_cache
 from src.data.isosurface import (
     IsoSurface,
     attach_density_derivatives,
@@ -275,6 +277,8 @@ def save_multi_iso_npz(
     atom_coords: np.ndarray,
     atom_types: np.ndarray,
     target: float,
+    cache_mesh_ops: bool = False,
+    mesh_ops_backend: str = "auto",
 ) -> None:
     path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -302,4 +306,20 @@ def save_multi_iso_npz(
             arrays[f"{comp_prefix}_surface_area"] = np.asarray(comp.surface_area, dtype=np.float32)
             arrays[f"{comp_prefix}_enclosed_volume"] = np.asarray(comp.enclosed_volume, dtype=np.float32)
             arrays[f"{comp_prefix}_mean_abs_grad_rho"] = np.asarray(comp.mean_abs_grad_rho, dtype=np.float32)
+            if cache_mesh_ops:
+                op_cache = construct_mesh_operator_cache(
+                    torch.from_numpy(comp.verts.astype(np.float32)),
+                    torch.from_numpy(comp.faces.astype(np.int64)),
+                    backend=mesh_ops_backend,
+                    high_precision=True,
+                )
+                arrays[f"{comp_prefix}_ops_backend"] = np.asarray(str(op_cache["backend"]))
+                arrays[f"{comp_prefix}_vertex_mass"] = op_cache["vertex_mass"].numpy().astype(np.float32)
+                arrays[f"{comp_prefix}_G"] = op_cache["G"].numpy().astype(np.float32)
+                arrays[f"{comp_prefix}_M"] = op_cache["M"].numpy().astype(np.float32)
+                if "lap_indices" in op_cache:
+                    arrays[f"{comp_prefix}_lap_indices"] = op_cache["lap_indices"].numpy().astype(np.int64)
+                    arrays[f"{comp_prefix}_lap_values"] = op_cache["lap_values"].numpy().astype(np.float32)
+                if "stiffness" in op_cache:
+                    arrays[f"{comp_prefix}_stiffness"] = op_cache["stiffness"].numpy().astype(np.float32)
     np.savez_compressed(path, **arrays)
